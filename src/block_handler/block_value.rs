@@ -2,12 +2,16 @@ use alloc::vec::Vec;
 use core::convert::TryFrom;
 
 use crate::error::{IncompatibleOptionValueFormat, InvalidBlockValue};
-use crate::option_value::{OptionValueType, OptionValueU16};
+use crate::option_value::{OptionValueType, OptionValueU32};
+
+/// The largest block number, which has 20 bits (RFC 7959, section 2.2).
+const MAX_BLOCK_NUM: u32 = (1 << 20) - 1;
 
 /// The block option value.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BlockValue {
-    pub num: u16,
+    /// The block number, at most 2^20 - 1.
+    pub num: u32,
     pub more: bool,
     pub size_exponent: u8,
 }
@@ -27,7 +31,10 @@ impl BlockValue {
             return Err(InvalidBlockValue::SizeExponentEncodingError(size));
         }
         let num =
-            u16::try_from(num).map_err(InvalidBlockValue::TypeBoundsError)?;
+            u32::try_from(num).map_err(InvalidBlockValue::TypeBoundsError)?;
+        if num > MAX_BLOCK_NUM {
+            return Err(InvalidBlockValue::NumberEncodingError(num));
+        }
         Ok(Self {
             num,
             more,
@@ -57,10 +64,10 @@ impl BlockValue {
 
 impl From<BlockValue> for Vec<u8> {
     fn from(block_value: BlockValue) -> Vec<u8> {
-        let scalar = block_value.num << 4
-            | u16::from(block_value.more) << 3
-            | u16::from(block_value.size_exponent & 0x7);
-        Vec::from(OptionValueU16(scalar))
+        let scalar = (block_value.num & MAX_BLOCK_NUM) << 4
+            | u32::from(block_value.more) << 3
+            | u32::from(block_value.size_exponent & 0x7);
+        Vec::from(OptionValueU32(scalar))
     }
 }
 
@@ -68,9 +75,17 @@ impl TryFrom<Vec<u8>> for BlockValue {
     type Error = IncompatibleOptionValueFormat;
 
     fn try_from(value: Vec<u8>) -> Result<Self, Self::Error> {
-        let scalar = OptionValueU16::try_from(value)?.0;
+        if value.len() > 3 {
+            return Err(IncompatibleOptionValueFormat {
+                message: format!(
+                    "overflow: got {} bytes, expected at most 3",
+                    value.len()
+                ),
+            });
+        }
+        let scalar = OptionValueU32::try_from(value)?.0;
 
-        let num: u16 = scalar >> 4;
+        let num = scalar >> 4;
         let more = scalar >> 3 & 0x1 == 0x1;
         let size_exponent: u8 = (scalar & 0x7) as u8;
         Ok(Self {
@@ -96,6 +111,22 @@ mod tests {
             BlockValue::largest_power_of_2_not_in_excess(usize::MAX),
             Some(usize::try_from(usize::BITS).unwrap())
         );
+    }
+
+    #[test]
+    fn test_block_number_range() {
+        for (num, bytes) in [
+            (0, vec![0x0e]),
+            (4095, vec![0xff, 0xfe]),
+            (4096, vec![0x01, 0x00, 0x0e]),
+            (0xf_ffff, vec![0xff, 0xff, 0xfe]),
+        ] {
+            let block = BlockValue::new(num, true, 1024).unwrap();
+            assert_eq!(Vec::<u8>::from(block.clone()), bytes);
+            assert_eq!(BlockValue::try_from(bytes).unwrap(), block);
+        }
+        assert!(BlockValue::new(0x10_0000, true, 1024).is_err());
+        assert!(BlockValue::try_from(vec![0, 0, 0, 0x0e]).is_err());
     }
 
     #[test]

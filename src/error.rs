@@ -90,6 +90,8 @@ impl error::Error for IncompatibleOptionValueFormat {}
 #[derive(Debug, PartialEq)]
 pub enum InvalidBlockValue {
     SizeExponentEncodingError(usize),
+    /// The block number does not fit in 20 bits.
+    NumberEncodingError(u32),
     TypeBoundsError(TryFromIntError),
 }
 
@@ -98,6 +100,9 @@ impl fmt::Display for InvalidBlockValue {
         match self {
             InvalidBlockValue::SizeExponentEncodingError(size) => {
                 write!(f, "size cannot be encoded {}", size)
+            }
+            InvalidBlockValue::NumberEncodingError(num) => {
+                write!(f, "block number cannot be encoded {}", num)
             }
             InvalidBlockValue::TypeBoundsError(err) => {
                 write!(f, "size provided is outside type bounds: {}", err)
