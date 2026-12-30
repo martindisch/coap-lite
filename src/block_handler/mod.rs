@@ -148,7 +148,7 @@ impl<Endpoint: Ord + Clone> BlockHandler<Endpoint> {
                     state.cached_request_payload.as_mut().unwrap();
 
                 let payload_offset =
-                    usize::from(request_block1.num) * request_block1.size();
+                    request_block1.num as usize * request_block1.size();
                 extending_splice(
                     cached_payload,
                     payload_offset..payload_offset + request_block1.size(),
@@ -246,7 +246,7 @@ impl<Endpoint: Ord + Clone> BlockHandler<Endpoint> {
         let request_block_size = request_block2.size();
         let mut chunks = cached_payload
             .chunks(request_block_size)
-            .skip(usize::from(request_block2.num));
+            .skip(request_block2.num as usize);
 
         let cached_payload_chunk = chunks.next().ok_or_else(|| {
             HandlingError::bad_request(format!(
@@ -368,7 +368,7 @@ impl<Endpoint: Ord + Clone> BlockHandler<Endpoint> {
                     min(request_block.size(), max_block_size);
 
                 let reply_start_offset =
-                    usize::from(request_block.num) * request_block.size();
+                    request_block.num as usize * request_block.size();
                 let reply_end_offset =
                     reply_start_offset + negotiated_block_size;
 
@@ -535,7 +535,7 @@ mod tests {
             }
 
             let sent_block = BlockValue::new(
-                usize::from(block_num + 1),
+                (block_num + 1) as usize,
                 false, /* more */
                 block_size,
             )
