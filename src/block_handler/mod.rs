@@ -149,6 +149,18 @@ impl<Endpoint: Ord + Clone> BlockHandler<Endpoint> {
 
                 let payload_offset =
                     usize::from(request_block1.num) * request_block1.size();
+                if request_block1.num == 0 {
+                    // A new transfer replaces an unfinished one (RFC 7959,
+                    // section 2.5).
+                    cached_payload.clear();
+                } else if payload_offset > cached_payload.len() {
+                    // An earlier block is missing, or its state has expired.
+                    state.cached_request_payload = None;
+                    return Err(HandlingError::with_code(
+                        ResponseType::RequestEntityIncomplete,
+                        "Missing block",
+                    ));
+                }
                 extending_splice(
                     cached_payload,
                     payload_offset..payload_offset + request_block1.size(),
@@ -680,6 +692,62 @@ mod tests {
             // This test isn't expecting renegotiation...
             assert_eq!(received_block.size(), block_size);
         }
+    }
+
+    /// Sends the given blocks and returns the reassembled body, or the code
+    /// of the error that ended the transfer.
+    fn upload(
+        harness: &mut TestServerHarness,
+        blocks: &[(usize, bool, &[u8])],
+    ) -> Result<Option<Vec<u8>>, Option<ResponseType>> {
+        for &(num, more, data) in blocks {
+            let block = BlockValue::new(num, more, 16).unwrap();
+            let mut request = create_put_request("test", 1, data, Some(block));
+            if !harness
+                .handler
+                .intercept_request(&mut request)
+                .map_err(|e| e.code)?
+            {
+                return Ok(Some(request.message.payload));
+            }
+        }
+        Ok(None)
+    }
+
+    #[test]
+    fn test_new_upload_replaces_unfinished_one() {
+        let mut harness = TestServerHarness::new(64);
+        let a = (0..4).map(|n| (n, true, &[b'a'; 16][..]));
+        assert_eq!(upload(&mut harness, &a.collect::<Vec<_>>()), Ok(None));
+
+        let b: [(usize, bool, &[u8]); 2] =
+            [(0, true, &[b'b'; 16]), (1, false, &[b'b'; 5])];
+        assert_eq!(upload(&mut harness, &b), Ok(Some(vec![b'b'; 21])));
+    }
+
+    #[test]
+    fn test_missing_block_is_incomplete() {
+        let mut harness = TestServerHarness::new(64);
+        let blocks: [(usize, bool, &[u8]); 2] =
+            [(0, true, &[b'a'; 16]), (2, false, &[b'a'; 16])];
+        assert_eq!(
+            upload(&mut harness, &blocks),
+            Err(Some(ResponseType::RequestEntityIncomplete))
+        );
+    }
+
+    #[test]
+    fn test_repeated_block_is_accepted() {
+        let mut harness = TestServerHarness::new(64);
+        let blocks: [(usize, bool, &[u8]); 4] = [
+            (0, true, &[b'a'; 16]),
+            (1, true, &[b'b'; 16]),
+            (1, true, &[b'b'; 16]),
+            (2, false, &[b'c'; 3]),
+        ];
+        let expected =
+            [&[b'a'; 16][..], &[b'b'; 16][..], &[b'c'; 3][..]].concat();
+        assert_eq!(upload(&mut harness, &blocks), Ok(Some(expected)));
     }
 
     struct TestServerHarness {
